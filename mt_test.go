@@ -288,7 +288,7 @@ func TestPlanMount(t *testing.T) {
 				if strings.Contains(joined, "umask") {
 					t.Errorf("vfat opts %q must not contain umask", joined)
 				}
-				want := []string{"mount", "-o", joined, "/dev/sdb1", "/mnt/a"}
+				want := []string{"mount", "-o", "nosuid,nodev," + joined, "/dev/sdb1", "/mnt/a"}
 				if !reflect.DeepEqual(args, want) {
 					t.Errorf("vfat args = %v, want %v", args, want)
 				}
@@ -337,7 +337,7 @@ func TestPlanMount(t *testing.T) {
 				if !p.native {
 					t.Errorf("ext4 plan native = false, want true")
 				}
-				want := []string{"mount", "/dev/sdb1", "/mnt/a"}
+				want := []string{"mount", "-o", "nosuid,nodev", "/dev/sdb1", "/mnt/a"}
 				if !reflect.DeepEqual(args, want) {
 					t.Errorf("ext4 args = %v, want %v", args, want)
 				}
@@ -601,5 +601,24 @@ func TestFlexBoolUnmarshalJSON(t *testing.T) {
 				t.Errorf("json.Unmarshal(%s) gave RM = %v, want %v", tt.in, bool(v.RM), tt.want)
 			}
 		})
+	}
+}
+
+// Every plan must mount untrusted media nosuid,nodev, including extra opts.
+func TestMountArgsAlwaysNosuidNodev(t *testing.T) {
+	for _, fs := range []string{"ext4", "btrfs", "vfat", "exfat", "ntfs", "iso9660", "udf", "hfs", "hfsplus", "apfs", "squashfs"} {
+		for _, extra := range [][]string{nil, {"ro"}, {"force"}} {
+			args := planMount(fs, 1000, 1000, true, "ntfs3").args("/dev/sdb1", "/mnt/a", extra...)
+			var o string
+			for i, a := range args {
+				if a == "-o" && i+1 < len(args) {
+					o = args[i+1]
+				}
+			}
+			opts := strings.Split(o, ",")
+			if !hasOpt(opts, "nosuid") || !hasOpt(opts, "nodev") {
+				t.Errorf("%s %v: options %q lack nosuid,nodev", fs, extra, o)
+			}
+		}
 	}
 }

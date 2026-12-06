@@ -157,9 +157,10 @@ func (m mountPlan) args(dev, target string, extra ...string) []string {
 	if m.driver != "" {
 		a = append(a, "-t", m.driver)
 	}
-	if o := append(append([]string(nil), m.opts...), extra...); len(o) > 0 {
-		a = append(a, "-o", strings.Join(o, ","))
-	}
+	// Removable media is untrusted: never honour setuid binaries or device
+	// nodes on it, or anyone who can plug in a drive could gain root.
+	o := append(append([]string{"nosuid", "nodev"}, m.opts...), extra...)
+	a = append(a, "-o", strings.Join(o, ","))
 	return append(a, dev, target)
 }
 
