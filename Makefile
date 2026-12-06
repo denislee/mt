@@ -4,16 +4,23 @@ PREFIX    ?= $(HOME)/.local
 BIN_DIR   := $(PREFIX)/bin
 APPS_DIR  := $(PREFIX)/share/applications
 
-.PHONY: run build tidy clean install uninstall
+.PHONY: run build tidy test lint clean install uninstall
 
-run: tidy
-	GDK_BACKEND=wayland go run $(PKG)
+run:
+	go run $(PKG)
 
-build: tidy
+build:
 	go build -trimpath -ldflags="-s -w" -o $(BINARY) $(PKG)
 
 tidy:
-	@test -f go.sum || go mod tidy
+	go mod tidy
+
+test:
+	go test -race -cover ./...
+
+lint:
+	go vet ./...
+	staticcheck ./...
 
 clean:
 	rm -f $(BINARY)

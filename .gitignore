@@ -31,3 +31,6 @@ go.work.sum
 # .idea/
 # .vscode/
 mt
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

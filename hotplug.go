@@ -2,33 +2,50 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// startHotplug launches goroutines that auto-rescan when:
+const (
+	debounceWait    = 250 * time.Millisecond
+	debounceMaxWait = 2 * time.Second
+	ueventRcvBuf    = 1 << 20
+)
+
+// startHotplug launches goroutines that request a rescan when:
 //   - mounts change (poll /proc/self/mountinfo for POLLPRI)
-//   - block devices are added/removed (netlink uevent socket)
+//   - block devices are added/removed/changed (netlink uevent socket)
 //
-// Both events feed into a single debounced trigger so a burst of kernel
-// events still maps to one scan. Errors at startup are non-fatal — the
+// Both feed the debounced trigger (see debounce). Errors are non-fatal — the
 // "Rescan" button keeps working either way.
 func (u *UI) startHotplug() {
-	trigger := make(chan struct{}, 1)
-	go u.debouncedRescan(trigger, 250*time.Millisecond)
-	go watchMountinfo(trigger)
-	go watchUevent(trigger)
+	go watchMountinfo(u.trigger)
+	go watchUevent(u.trigger)
 }
 
-func (u *UI) debouncedRescan(trigger <-chan struct{}, wait time.Duration) {
-	var timer *time.Timer
-	for range trigger {
-		if timer == nil {
-			timer = time.AfterFunc(wait, func() { go u.doScan() })
-		} else {
-			timer.Reset(wait)
+// debounce coalesces bursts of triggers into one scan request. A burst that
+// never goes quiet still produces a scan at least every maxWait.
+func (u *UI) debounce(trigger <-chan struct{}, wait, maxWait time.Duration) {
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	var pending bool
+	var first time.Time
+	for {
+		select {
+		case <-trigger:
+			now := time.Now()
+			if !pending {
+				pending, first = true, now
+			}
+			d := min(wait, max(maxWait-now.Sub(first), 0))
+			timer.Reset(d)
+		case <-timer.C:
+			pending = false
+			u.requestScan()
 		}
 	}
 }
@@ -41,8 +58,9 @@ func nudge(trigger chan<- struct{}) {
 }
 
 // watchMountinfo blocks on /proc/self/mountinfo via poll(2). The kernel marks
-// the file with POLLPRI / POLLERR whenever the mount table changes — a much
-// cheaper signal than re-running lsblk on a timer.
+// the file with POLLPRI / POLLERR whenever the mount table changes, and
+// mounts_poll() records the event when poll returns, so no read is needed to
+// re-arm it.
 func watchMountinfo(trigger chan<- struct{}) {
 	f, err := os.Open("/proc/self/mountinfo")
 	if err != nil {
@@ -50,26 +68,25 @@ func watchMountinfo(trigger chan<- struct{}) {
 		return
 	}
 	defer f.Close()
-	fd := int(f.Fd())
+	fd := int32(f.Fd())
 	logf("hotplug: watching /proc/self/mountinfo for mount changes")
 	for {
-		pfd := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLPRI | unix.POLLERR}}
+		pfd := []unix.PollFd{{Fd: fd, Events: unix.POLLPRI | unix.POLLERR}}
 		n, err := unix.Poll(pfd, -1)
-		if err != nil {
-			if err == unix.EINTR {
-				continue
-			}
-			logf("hotplug: mountinfo poll error: %v", err)
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case errors.Is(err, unix.EBADF):
+			logf("hotplug: mountinfo poll: %v, giving up", err)
 			return
-		}
-		if n == 0 {
+		case err != nil:
+			logf("hotplug: mountinfo poll error: %v", err)
+			time.Sleep(time.Second)
 			continue
 		}
-		// Rewind and drain so the next poll fires on the next change rather
-		// than re-firing immediately on the same state.
-		_, _ = f.Seek(0, 0)
-		_, _ = f.Read(make([]byte, 4096))
-		nudge(trigger)
+		if n > 0 {
+			nudge(trigger)
+		}
 	}
 }
 
@@ -81,6 +98,10 @@ func watchUevent(trigger chan<- struct{}) {
 		logf("hotplug: uevent socket failed: %v", err)
 		return
 	}
+	// A burst (hub, dock, udevadm trigger) can overflow the default buffer.
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUFFORCE, ueventRcvBuf); err != nil {
+		_ = unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, ueventRcvBuf)
+	}
 	addr := &unix.SockaddrNetlink{Family: unix.AF_NETLINK, Groups: 1}
 	if err := unix.Bind(fd, addr); err != nil {
 		logf("hotplug: uevent bind failed: %v", err)
@@ -89,25 +110,56 @@ func watchUevent(trigger chan<- struct{}) {
 	}
 	defer unix.Close(fd)
 	logf("hotplug: listening on netlink uevent")
-	buf := make([]byte, 8192)
+	buf := make([]byte, 16384)
 	for {
 		n, _, err := unix.Recvfrom(fd, buf, 0)
-		if err != nil {
-			if err == unix.EINTR {
-				continue
-			}
-			logf("hotplug: uevent recv error: %v", err)
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case errors.Is(err, unix.ENOBUFS):
+			// Events were dropped; the socket is still fine. Rescan to catch up.
+			logf("hotplug: uevent buffer overflow, rescanning")
+			nudge(trigger)
+			continue
+		case errors.Is(err, unix.EBADF):
+			logf("hotplug: uevent recv: %v, giving up", err)
 			return
-		}
-		if n <= 0 {
+		case err != nil:
+			logf("hotplug: uevent recv error: %v", err)
+			time.Sleep(time.Second)
 			continue
 		}
-		msg := buf[:n]
-		// We only care about block-subsystem events; checking the payload
-		// for "SUBSYSTEM=block" filters out the firehose of input/usb/etc.
-		if !bytes.Contains(msg, []byte("SUBSYSTEM=block")) {
-			continue
+		if n > 0 && relevantUevent(buf[:n]) {
+			nudge(trigger)
 		}
-		nudge(trigger)
 	}
+}
+
+// relevantUevent reports whether a kernel uevent concerns a real block disk
+// or partition (not loop/ram/zram devices, which churn on many systems).
+func relevantUevent(msg []byte) bool {
+	var subsystem, devtype, devname string
+	for _, f := range bytes.Split(msg, []byte{0}) {
+		k, v, ok := strings.Cut(string(f), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "SUBSYSTEM":
+			subsystem = v
+		case "DEVTYPE":
+			devtype = v
+		case "DEVNAME":
+			devname = v
+		}
+	}
+	if subsystem != "block" || (devtype != "disk" && devtype != "partition") {
+		return false
+	}
+	for _, p := range []string{"loop", "ram", "zram"} {
+		if strings.HasPrefix(devname, p) {
+			return false
+		}
+	}
+	return true
 }

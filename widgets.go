@@ -24,6 +24,8 @@ var (
 	colorWarn      = rgb(0xe0, 0x8a, 0x4a)
 	colorBadge     = rgb(0x2a, 0x30, 0x40)
 	colorBadgeText = rgb(0xc8, 0xce, 0xdb)
+	colorWhite     = rgb(0xff, 0xff, 0xff)
+	colorDisabled  = rgb(0x5a, 0x60, 0x70)
 )
 
 func spacerY(dp int) layout.Widget {
@@ -32,10 +34,21 @@ func spacerY(dp int) layout.Widget {
 	}
 }
 
+func flexSpacer(gtx layout.Context) layout.Dimensions {
+	return layout.Dimensions{Size: gtx.Constraints.Min}
+}
+
+func (u *UI) button(gtx layout.Context, c *widget.Clickable, label string, bg, fg color.NRGBA) layout.Dimensions {
+	btn := material.Button(u.theme, c, label)
+	btn.Background = bg
+	btn.Color = fg
+	btn.CornerRadius = unit.Dp(8)
+	btn.Inset = layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(8), Left: unit.Dp(16), Right: unit.Dp(16)}
+	return btn.Layout(gtx)
+}
+
 // wrapH lays out `count` widgets in a flowing horizontal row, wrapping to
 // the next line when the running width would exceed gtx.Constraints.Max.X.
-// Avoids the per-frame closure slice that the older []layout.Widget API
-// allocated.
 func wrapH(gtx layout.Context, count int, child func(gtx layout.Context, i int) layout.Dimensions) layout.Dimensions {
 	maxW := gtx.Constraints.Max.X
 	gtx2 := gtx
@@ -59,12 +72,8 @@ func wrapH(gtx layout.Context, count int, child func(gtx layout.Context, i int) 
 		}
 		items = append(items, placed{call: call, x: lineW, y: totalH})
 		lineW += w
-		if h > lineH {
-			lineH = h
-		}
-		if lineW > totalW {
-			totalW = lineW
-		}
+		lineH = max(lineH, h)
+		totalW = max(totalW, lineW)
 	}
 	totalH += lineH
 	for _, it := range items {
@@ -75,80 +84,68 @@ func wrapH(gtx layout.Context, count int, child func(gtx layout.Context, i int) 
 	return layout.Dimensions{Size: image.Point{X: totalW, Y: totalH}}
 }
 
-func radioChip(gtx layout.Context, th *material.Theme, e *widget.Enum, value, label string) layout.Dimensions {
-	radius := gtx.Dp(unit.Dp(14))
-	selected := e.Value == value
+// radioChip draws one selectable chip. The caller must run e.Update(gtx)
+// once before drawing the chips, so every chip sees the same selection in
+// this frame. A disabled chip (target already in use) can't be selected.
+func radioChip(gtx layout.Context, th *material.Theme, e *widget.Enum, value, label string, disabled bool) layout.Dimensions {
+	selected := !disabled && e.Value == value
+	bg, fg := colorBadge, colorBadgeText
+	switch {
+	case selected:
+		bg, fg = colorAccent, colorWhite
+	case disabled:
+		fg = colorDisabled
+		label += " (in use)"
+	}
+	chip := func(gtx layout.Context) layout.Dimensions {
+		return pill(gtx, th, label, 14, bg, fg, layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(12), Right: unit.Dp(12)}, material.Body2)
+	}
+	if disabled {
+		return chip(gtx)
+	}
+	return e.Layout(gtx, value, chip)
+}
 
-	return e.Layout(gtx, value, func(gtx layout.Context) layout.Dimensions {
-		macro := op.Record(gtx.Ops)
-		dims := layout.Inset{Top: unit.Dp(6), Bottom: unit.Dp(6), Left: unit.Dp(12), Right: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			lbl := material.Body2(th, label)
-			if selected {
-				lbl.Color = rgb(0xff, 0xff, 0xff)
-			} else {
-				lbl.Color = colorBadgeText
-			}
-			return lbl.Layout(gtx)
-		})
-		call := macro.Stop()
-
-		rect := image.Rectangle{Max: dims.Size}
-		rr := clip.UniformRRect(rect, radius)
-		stack := rr.Push(gtx.Ops)
-		bg := colorBadge
-		if selected {
-			bg = colorAccent
-		}
-		paint.Fill(gtx.Ops, bg)
-		call.Add(gtx.Ops)
-		stack.Pop()
-		return dims
+func pill(gtx layout.Context, th *material.Theme, txt string, radiusDp float32, bg, fg color.NRGBA, inset layout.Inset, style func(*material.Theme, string) material.LabelStyle) layout.Dimensions {
+	radius := gtx.Dp(unit.Dp(radiusDp))
+	macro := op.Record(gtx.Ops)
+	dims := inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		lbl := style(th, txt)
+		lbl.Color = fg
+		return lbl.Layout(gtx)
 	})
+	call := macro.Stop()
+	stack := clip.UniformRRect(image.Rectangle{Max: dims.Size}, radius).Push(gtx.Ops)
+	paint.Fill(gtx.Ops, bg)
+	call.Add(gtx.Ops)
+	stack.Pop()
+	return dims
 }
 
 func badge(gtx layout.Context, th *material.Theme, txt string) layout.Dimensions {
 	if txt == "" {
 		return layout.Dimensions{}
 	}
-	radius := gtx.Dp(unit.Dp(6))
-	macro := op.Record(gtx.Ops)
-	dims := layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2), Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		lbl := material.Caption(th, txt)
-		lbl.Color = colorBadgeText
-		return lbl.Layout(gtx)
-	})
-	call := macro.Stop()
-	rect := image.Rectangle{Max: dims.Size}
-	rr := clip.UniformRRect(rect, radius)
-	stack := rr.Push(gtx.Ops)
-	paint.Fill(gtx.Ops, colorBadge)
-	call.Add(gtx.Ops)
-	stack.Pop()
-	return dims
+	return pill(gtx, th, txt, 6, colorBadge, colorBadgeText, layout.Inset{Top: unit.Dp(2), Bottom: unit.Dp(2), Left: unit.Dp(8), Right: unit.Dp(8)}, material.Caption)
 }
 
-func statusPill(gtx layout.Context, th *material.Theme, mounted bool) layout.Dimensions {
-	txt := "Not mounted"
-	bg := rgb(0x35, 0x2a, 0x1c)
-	fg := colorWarn
-	if mounted {
-		txt = "Mounted"
-		bg = rgb(0x12, 0x2e, 0x22)
-		fg = colorOk
+type pillKind int
+
+const (
+	pillUnmounted pillKind = iota
+	pillMounted
+	pillLocked
+)
+
+func statusPill(gtx layout.Context, th *material.Theme, k pillKind) layout.Dimensions {
+	txt, bg, fg := "Not mounted", rgb(0x35, 0x2a, 0x1c), colorWarn
+	switch k {
+	case pillMounted:
+		txt, bg, fg = "Mounted", rgb(0x12, 0x2e, 0x22), colorOk
+	case pillLocked:
+		txt, bg, fg = "Locked", colorBadge, colorBadgeText
 	}
-	radius := gtx.Dp(unit.Dp(10))
-	macro := op.Record(gtx.Ops)
-	dims := layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(10), Right: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		lbl := material.Caption(th, txt)
-		lbl.Color = fg
-		return lbl.Layout(gtx)
-	})
-	call := macro.Stop()
-	rect := image.Rectangle{Max: dims.Size}
-	rr := clip.UniformRRect(rect, radius)
-	stack := rr.Push(gtx.Ops)
-	paint.Fill(gtx.Ops, bg)
-	call.Add(gtx.Ops)
-	stack.Pop()
-	return dims
+	return pill(gtx, th, txt, 10, bg, fg, layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(3), Left: unit.Dp(10), Right: unit.Dp(10)}, material.Caption)
 }
+
+func paintBg(gtx layout.Context, c color.NRGBA) { paint.Fill(gtx.Ops, c) }

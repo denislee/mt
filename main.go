@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log"
 	"os"
 
 	"gioui.org/app"
@@ -11,11 +10,6 @@ import (
 
 func main() {
 	initLog()
-	defer func() {
-		if logFile != nil {
-			_ = logFile.Close()
-		}
-	}()
 	ui := newUI()
 
 	go func() {
@@ -26,14 +20,16 @@ func main() {
 			app.MinSize(unit.Dp(520), unit.Dp(420)),
 		)
 		ui.window = w
-		go ui.doScan()
-		ui.startHotplug()
+		ui.start()
+		code := 0
 		if err := run(w, ui); err != nil {
 			logf("run: fatal: %v", err)
-			log.Fatal(err)
+			code = 1
 		}
 		logf("---- mt exit ----")
-		os.Exit(0)
+		// app.Main never returns, so deferred cleanup in main would not run.
+		closeLog()
+		os.Exit(code)
 	}()
 	app.Main()
 }
