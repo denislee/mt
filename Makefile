@@ -27,6 +27,8 @@ clean:
 	rm -f $(BINARY)
 
 install: build
+	@# Remove installs made under the old name (mt), here and from `go install`.
+	rm -f $(BIN_DIR)/$(BINARY) $(or $(GOBIN),$(HOME)/go/bin)/$(BINARY)
 	install -Dm755 $(BINARY) $(BIN_DIR)/$(INSTALL_NAME)
 	install -Dm644 mt.desktop $(APPS_DIR)/mt.desktop
 	@command -v update-desktop-database >/dev/null && update-desktop-database $(APPS_DIR) || true
