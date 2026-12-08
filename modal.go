@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"path/filepath"
 	"strings"
 
 	"gioui.org/io/event"
@@ -107,7 +108,7 @@ func humanizeCmd(args []string) string {
 	if len(args) == 0 {
 		return ""
 	}
-	switch args[0] {
+	switch filepath.Base(args[0]) {
 	case "mount":
 		if len(args) >= 3 {
 			return fmt.Sprintf("Mount %s at %s", args[len(args)-2], args[len(args)-1])

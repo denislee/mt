@@ -1,4 +1,5 @@
-BINARY    := mt
+BINARY       := mt
+INSTALL_NAME := mount
 PKG       := .
 PREFIX    ?= $(HOME)/.local
 BIN_DIR   := $(PREFIX)/bin
@@ -26,10 +27,10 @@ clean:
 	rm -f $(BINARY)
 
 install: build
-	install -Dm755 $(BINARY) $(BIN_DIR)/$(BINARY)
+	install -Dm755 $(BINARY) $(BIN_DIR)/$(INSTALL_NAME)
 	install -Dm644 mt.desktop $(APPS_DIR)/mt.desktop
 	@command -v update-desktop-database >/dev/null && update-desktop-database $(APPS_DIR) || true
 
 uninstall:
-	rm -f $(BIN_DIR)/$(BINARY) $(APPS_DIR)/mt.desktop
+	rm -f $(BIN_DIR)/$(INSTALL_NAME) $(BIN_DIR)/$(BINARY) $(APPS_DIR)/mt.desktop
 	@command -v update-desktop-database >/dev/null && update-desktop-database $(APPS_DIR) || true

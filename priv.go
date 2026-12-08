@@ -35,6 +35,26 @@ func sudoNoPassword() bool {
 	return err == nil
 }
 
+// sysDirs are the system binary directories searched by sysBin, in order.
+var sysDirs = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+
+// sysBin resolves a bare command name to its system binary. mt is installed
+// as "mount" in ~/.local/bin, which shadows /usr/bin/mount on PATH; looking
+// mount/umount up by PATH (as root, or via a sudo without secure_path) would
+// re-launch mt itself instead of the real tool.
+func sysBin(name string) string {
+	if strings.ContainsRune(name, '/') {
+		return name
+	}
+	for _, d := range sysDirs {
+		p := filepath.Join(d, name)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	return name
+}
+
 // runPrivileged runs the command as root.
 //
 //   - Already root: exec directly.
@@ -49,6 +69,7 @@ func sudoNoPassword() bool {
 // session cache.
 func (u *UI) runPrivileged(args ...string) (string, error) {
 	logf("priv: invoke %s", strings.Join(args, " "))
+	args = append([]string{sysBin(args[0])}, args[1:]...)
 	var (
 		out string
 		err error

@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -620,5 +622,23 @@ func TestMountArgsAlwaysNosuidNodev(t *testing.T) {
 				t.Errorf("%s %v: options %q lack nosuid,nodev", fs, extra, o)
 			}
 		}
+	}
+}
+
+func TestSysBinResolvesAbsolute(t *testing.T) {
+	for _, name := range []string{"mount", "umount"} {
+		got := sysBin(name)
+		if !filepath.IsAbs(got) {
+			t.Errorf("sysBin(%q) = %q, want absolute system path", name, got)
+		}
+		if strings.HasPrefix(got, os.Getenv("HOME")) {
+			t.Errorf("sysBin(%q) = %q resolved into $HOME", name, got)
+		}
+	}
+	if got := sysBin("/x/y"); got != "/x/y" {
+		t.Errorf("sysBin kept path: got %q", got)
+	}
+	if got := humanizeCmd([]string{"/usr/bin/umount", "/dev/sdb1"}); got != "Unmount /dev/sdb1" {
+		t.Errorf("humanizeCmd absolute = %q", got)
 	}
 }

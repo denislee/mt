@@ -53,8 +53,13 @@ pre-selected there.
 make build    # ./mt
 make test     # go test -race -cover ./...
 make lint     # go vet + staticcheck
-make install  # ~/.local/bin/mt and a .desktop entry
+make install  # ~/.local/bin/mount and a .desktop entry
 ```
+
+`make install` installs the binary as `mount`, so running `mount` opens mt.
+`~/.local/bin` usually comes before `/usr/bin` on `PATH`, so this shadows the
+system `mount` in your shell; call `/usr/bin/mount` for the real tool. mt
+itself always runs `mount`/`umount` from the system directories.
 
 Keys: `q` or `Esc` quits (asks again while a mount is running); `Esc` cancels
 a prompt.
